@@ -2,14 +2,15 @@
 
 import { useState, useEffect } from 'react'
 import { Card } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Badge } from '@/components/ui/badge'
 import DayCard from './day-card'
+import { supabase } from '@/lib/supabaseClient'
 
 interface StudyTimetableProps {
   selectedStudent: string
 }
 
+// Fixed: Added 'export' so the Leaderboard can see this data
 export const timetableData = [
   {
     day: 'Sunday',
@@ -84,32 +85,64 @@ export const timetableData = [
 ]
 
 export default function StudyTimetable({ selectedStudent }: StudyTimetableProps) {
-  const [completions, setCompletions] = useState<Record<string, Record<number, boolean>>>({})
+  const [completions, setCompletions] = useState<Record<string, boolean>>({})
 
-  // Load completions from localStorage
   useEffect(() => {
-    const stored = localStorage.getItem(`completions-${selectedStudent}`)
-    if (stored) {
-      setCompletions(JSON.parse(stored))
+    const fetchInitialData = async () => {
+      const { data } = await supabase
+        .from('study_progress')
+        .select('*')
+        .eq('user_name', selectedStudent)
+
+      if (data) {
+        const state: Record<string, boolean> = {}
+        data.forEach(row => {
+          state[row.task_id] = row.is_completed
+        })
+        setCompletions(state)
+      }
+    }
+
+    fetchInitialData()
+
+    const channel = supabase
+      .channel(`sync-${selectedStudent}`)
+      .on('postgres_changes', 
+        { event: '*', schema: 'public', table: 'study_progress', filter: `user_name=eq.${selectedStudent}` }, 
+        (payload: any) => {
+          const { task_id, is_completed } = payload.new;
+          setCompletions(prev => ({ ...prev, [task_id]: is_completed }));
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
     }
   }, [selectedStudent])
 
-  const toggleCompletion = (dayIndex: number, sessionIndex: number) => {
-    const key = `${dayIndex}-${sessionIndex}`
-    const currentDay = completions[dayIndex] || {}
-    const updated = { ...currentDay, [sessionIndex]: !currentDay[sessionIndex] }
-    const newCompletions = { ...completions, [dayIndex]: updated }
-    setCompletions(newCompletions)
-    localStorage.setItem(`completions-${selectedStudent}`, JSON.stringify(newCompletions))
+  const toggleCompletion = async (dayIndex: number, sessionIndex: number) => {
+    const taskId = `${dayIndex}-${sessionIndex}`
+    const newState = !completions[taskId]
+
+    setCompletions(prev => ({ ...prev, [taskId]: newState }))
+
+    const { error } = await supabase
+      .from('study_progress')
+      .upsert({ 
+        task_id: taskId, 
+        user_name: selectedStudent, 
+        is_completed: newState 
+      }, { onConflict: 'task_id, user_name' })
+
+    if (error) console.error("Cloud sync failed:", error)
   }
 
   const calculateProgress = () => {
     let completed = 0
     let total = 0
-    Object.values(completions).forEach((day) => {
-      Object.values(day).forEach((done) => {
-        if (done) completed++
-      })
+    Object.values(completions).forEach((done) => {
+      if (done) completed++
     })
     timetableData.forEach((day) => {
       total += day.sessions.length
@@ -121,7 +154,6 @@ export default function StudyTimetable({ selectedStudent }: StudyTimetableProps)
 
   return (
     <div className="space-y-6">
-      {/* Progress Overview */}
       <Card className="p-6 border-0 shadow-md bg-slate-800 border-slate-700">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-xl font-bold text-white">{selectedStudent}'s Weekly Progress</h2>
@@ -137,17 +169,23 @@ export default function StudyTimetable({ selectedStudent }: StudyTimetableProps)
         </div>
       </Card>
 
-      {/* Days Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {timetableData.map((day, dayIndex) => (
-          <DayCard
-            key={dayIndex}
-            day={day}
-            dayIndex={dayIndex}
-            completions={completions[dayIndex] || {}}
-            onToggleCompletion={(sessionIndex) => toggleCompletion(dayIndex, sessionIndex)}
-          />
-        ))}
+        {timetableData.map((day, dayIndex) => {
+          const dayCompletions: Record<number, boolean> = {}
+          day.sessions.forEach((_, sessionIndex) => {
+            dayCompletions[sessionIndex] = completions[`${dayIndex}-${sessionIndex}`] || false
+          })
+
+          return (
+            <DayCard
+              key={dayIndex}
+              day={day}
+              dayIndex={dayIndex}
+              completions={dayCompletions}
+              onToggleCompletion={(sessionIndex) => toggleCompletion(dayIndex, sessionIndex)}
+            />
+          )
+        })}
       </div>
     </div>
   )

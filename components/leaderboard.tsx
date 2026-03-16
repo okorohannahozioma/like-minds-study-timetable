@@ -5,6 +5,7 @@ import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { timetableData } from './study-timetable'
 import { Trophy, Flame, Target } from 'lucide-react'
+import { supabase } from '@/lib/supabaseClient'
 
 interface LeaderboardData {
   student: string
@@ -20,43 +21,65 @@ const TOTAL_SESSIONS = timetableData.reduce((sum, day) => sum + day.sessions.len
 export default function Leaderboard() {
   const [leaderboard, setLeaderboard] = useState<LeaderboardData[]>([])
 
-  const updateLeaderboard = () => {
-    const today = new Date().toISOString().split('T')[0]
-    const data = STUDENTS.map((student) => {
-      const completions = localStorage.getItem(`completions-${student}`)
-      const parsed = completions ? JSON.parse(completions) : {}
+  const fetchAndCalculateScores = async () => {
+    // 1. Fetch all progress for everyone in the group
+    const { data, error } = await supabase
+      .from('study_progress')
+      .select('*')
 
-      // Calculate total completed
-      let totalCompleted = 0
-      Object.values(parsed).forEach((day: any) => {
-        Object.values(day).forEach((done: any) => {
-          if (done) totalCompleted++
-        })
-      })
+    if (error) {
+      console.error("Error fetching leaderboard:", error)
+      return
+    }
 
-      // Get today's date day index (0 = Sunday)
-      const dayIndex = new Date().getDay()
-      const todayCompleted = Object.values(parsed[dayIndex] || {}).filter(Boolean).length
+    const dayIndex = new Date().getDay() // 0 = Sunday, 1 = Monday, etc.
+
+    const studentStats = STUDENTS.map((student) => {
+      // Filter data for this specific student
+      const studentData = data?.filter(row => row.user_name === student) || []
+      
+      // Calculate total for the week
+      const weekCompleted = studentData.filter(row => row.is_completed).length
+
+      // Calculate specifically for today
+      // Our task_id format is "dayIndex-sessionIndex" (e.g. "0-1")
+      const todayCompleted = studentData.filter(row => 
+        row.is_completed && row.task_id.startsWith(`${dayIndex}-`)
+      ).length
 
       return {
         student,
         todayCompleted,
-        weekCompleted: totalCompleted,
+        weekCompleted,
         totalSessions: TOTAL_SESSIONS,
-        weekPercentage: TOTAL_SESSIONS === 0 ? 0 : Math.round((totalCompleted / TOTAL_SESSIONS) * 100),
+        weekPercentage: TOTAL_SESSIONS === 0 ? 0 : Math.round((weekCompleted / TOTAL_SESSIONS) * 100),
       }
     })
 
     // Sort by week completed (descending)
-    data.sort((a, b) => b.weekCompleted - a.weekCompleted)
-    setLeaderboard(data)
+    studentStats.sort((a, b) => b.weekCompleted - a.weekCompleted)
+    setLeaderboard(studentStats)
   }
 
   useEffect(() => {
-    updateLeaderboard()
-    // Set up interval to refresh leaderboard every 2 seconds to catch updates from other tabs
-    const interval = setInterval(updateLeaderboard, 2000)
-    return () => clearInterval(interval)
+    // Initial fetch
+    fetchAndCalculateScores()
+
+    // REAL-TIME: Listen for any changes in the study_progress table
+    const channel = supabase
+      .channel('leaderboard-realtime')
+      .on('postgres_changes', 
+        { event: '*', schema: 'public', table: 'study_progress' }, 
+        () => {
+          // If anyone, anywhere updates a checkbox, recalculate everything
+          fetchAndCalculateScores()
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
   }, [])
 
   const getMedalIcon = (position: number) => {
@@ -69,13 +92,11 @@ export default function Leaderboard() {
   return (
     <Card className="bg-slate-800 border-slate-700 shadow-lg h-fit">
       <div className="p-6">
-        {/* Header */}
         <div className="flex items-center gap-2 mb-6">
           <Trophy className="w-6 h-6 text-amber-400" />
-          <h3 className="text-xl font-bold text-white">Week Leaderboard</h3>
+          <h3 className="text-xl font-bold text-white">Group Leaderboard</h3>
         </div>
 
-        {/* Leaderboard */}
         <div className="space-y-3">
           {leaderboard.map((entry, index) => (
             <div
@@ -93,7 +114,7 @@ export default function Leaderboard() {
               </div>
               <div className="text-right">
                 <Badge className="bg-indigo-600 text-white">{entry.weekPercentage}%</Badge>
-                {index === 0 && (
+                {index === 0 && entry.weekCompleted > 0 && (
                   <p className="text-xs text-amber-400 mt-1 font-semibold">Leading</p>
                 )}
               </div>
@@ -101,7 +122,6 @@ export default function Leaderboard() {
           ))}
         </div>
 
-        {/* Today's Progress */}
         <div className="mt-6 pt-6 border-t border-slate-600">
           <div className="flex items-center gap-2 mb-4">
             <Flame className="w-5 h-5 text-orange-400" />
@@ -119,14 +139,13 @@ export default function Leaderboard() {
           </div>
         </div>
 
-        {/* Motivation */}
         <div className="mt-6 pt-6 border-t border-slate-600 bg-slate-900 rounded-lg p-4">
           <div className="flex items-center gap-2 mb-2">
             <Target className="w-4 h-4 text-green-400" />
-            <p className="text-xs font-semibold text-green-400">Pro Tip</p>
+            <p className="text-xs font-semibold text-green-400">Exam Mode</p>
           </div>
           <p className="text-xs text-slate-400">
-            Consistency is key! Try to complete at least 2-3 sessions daily to stay on track.
+            Real-time syncing active. Every tick matters!
           </p>
         </div>
       </div>

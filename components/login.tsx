@@ -49,7 +49,7 @@ export default function Login() {
 
           {/* Footer */}
           <p className="text-center text-slate-500 text-xs mt-8">
-            Your study progress is saved locally on this device
+            Your study progress is saved, so take it seriously. 🌝
           </p>
         </div>
       </Card>

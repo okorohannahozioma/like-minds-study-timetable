@@ -9,7 +9,7 @@ const _geistMono = Geist_Mono({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
   title: 'Like Minds - Study Together, Succeed Together',
-  description: 'Like Minds: A collaborative study platform for tracking progress and success',
+  description: 'A collaborative study platform for tracking our study progress and exam preparations',
   generator: 'v0.app',
   icons: {
     icon: [
